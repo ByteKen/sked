@@ -6,9 +6,11 @@ import {
   computeTaskStats,
   deleteTaskFromTree,
   filterTasks,
+  findAdjacentSiblingTarget,
   flattenTasks,
   prepareImportedTasks,
   recalculateParentProgress,
+  reorderTaskInTree,
   toggleSubtaskDoneInTree,
   toggleTaskCollapsedInTree,
   updateTaskInTree,
@@ -233,5 +235,60 @@ describe('taskTree domain logic', () => {
       },
     ]);
     expect(imported.tasks[0]?.description).toBe('Carry over notes');
+  });
+
+  it('reorders sibling tasks and subtasks within the hierarchy while blocking cross-parent moves', () => {
+    const multiPhase: Task[] = [
+      ...sampleTasks,
+      {
+        id: 5,
+        name: 'Post-Launch',
+        start: '2026-01-22',
+        end: '2026-01-25',
+        progress: 0,
+        children: [],
+      },
+    ];
+
+    // Move Post-Launch (id: 5) before Phase 1 (id: 1) -> Phase 1 carries its children with it
+    const movedUp = reorderTaskInTree(multiPhase, {
+      sourceTaskId: 5,
+      targetTaskId: 1,
+      placement: 'before',
+    });
+    expect(movedUp.changed).toBe(true);
+    expect(movedUp.movedTask?.id).toBe(5);
+    expect(movedUp.tasks.map((t) => t.id)).toEqual([5, 1, 4]);
+    expect(movedUp.tasks[1]?.children?.map((c) => c.id)).toEqual([2, 3]);
+
+    // Move Spec (id: 3) before Research (id: 2) inside Phase 1
+    const reorderedSubs = reorderTaskInTree(multiPhase, {
+      sourceTaskId: 3,
+      targetTaskId: 2,
+      placement: 'before',
+    });
+    expect(reorderedSubs.changed).toBe(true);
+    expect(reorderedSubs.tasks[0]?.children?.map((c) => c.id)).toEqual([3, 2]);
+
+    // Attempting to reorder a subtask (id: 2) directly against a root phase (id: 4) is ignored safely
+    const crossLevel = reorderTaskInTree(multiPhase, {
+      sourceTaskId: 2,
+      targetTaskId: 4,
+      placement: 'after',
+    });
+    expect(crossLevel.changed).toBe(false);
+    expect(crossLevel.movedTask).toBeNull();
+
+    // Adjacent sibling lookup helper works for both root tasks and subtasks
+    const flat = flattenTasks(multiPhase);
+    expect(findAdjacentSiblingTarget(flat, 4, 'up')).toEqual({
+      targetTaskId: 1,
+      placement: 'before',
+    });
+    expect(findAdjacentSiblingTarget(flat, 2, 'down')).toEqual({
+      targetTaskId: 3,
+      placement: 'after',
+    });
+    expect(findAdjacentSiblingTarget(flat, 1, 'up')).toBeNull();
   });
 });

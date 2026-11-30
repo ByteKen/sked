@@ -1,5 +1,8 @@
-import { forwardRef, memo } from 'react';
+import { forwardRef, memo, useCallback, useRef } from 'react';
 import { ArrowsInLineVertical, ArrowsOutLineVertical } from '@phosphor-icons/react';
+import { TaskReorderGhost } from '@/components/workspace/TaskReorderGhost';
+import type { ReorderPlacement } from '@/domain/taskTree';
+import { useTaskReorderDrag } from '@/hooks/useTaskReorderDrag';
 import type { FlatTask } from '@/types';
 import { cn } from '@/utils/cn';
 import { TaskTreeRow } from './TaskTreeRow';
@@ -28,6 +31,7 @@ export interface TaskTreePaneProps {
   onEditTask?: (task: FlatTask) => void;
   onAddSubtask?: (parentId: number) => void;
   onDeleteTask?: (taskId: number) => void;
+  onReorderTask?: (sourceTaskId: number, targetTaskId: number, placement: ReorderPlacement) => void;
 }
 
 export const TaskTreePane = memo(
@@ -56,10 +60,39 @@ export const TaskTreePane = memo(
       onEditTask,
       onAddSubtask,
       onDeleteTask,
+      onReorderTask,
     },
     ref,
   ) {
     const isCompact = !fullWidth && width < 245;
+    const scrollViewportRef = useRef<HTMLDivElement | null>(null);
+
+    const assignScrollRef = useCallback(
+      (node: HTMLDivElement | null) => {
+        scrollViewportRef.current = node;
+        if (typeof ref === 'function') {
+          ref(node);
+        } else if (ref && 'current' in ref) {
+          ref.current = node;
+        }
+      },
+      [ref],
+    );
+
+    const canDragReorder = !readOnly && Boolean(onReorderTask);
+    const {
+      activeDrag,
+      startRowDrag,
+      shouldSuppressClick,
+      canReorderTask,
+      isTaskDragged,
+      handleKeyboardReorder,
+    } = useTaskReorderDrag({
+      enabled: canDragReorder,
+      visibleTasks,
+      containerRef: scrollViewportRef,
+      onReorderTask,
+    });
 
     return (
       <div
@@ -123,7 +156,7 @@ export const TaskTreePane = memo(
 
         {/* Synchronized scrollable rows */}
         <div
-          ref={ref}
+          ref={assignScrollRef}
           onScroll={onScroll}
           onWheel={onClaimScroll}
           onTouchStart={onClaimScroll}
@@ -141,6 +174,11 @@ export const TaskTreePane = memo(
             const isCollapsed = Object.prototype.hasOwnProperty.call(collapsedMap, task.id)
               ? Boolean(collapsedMap[task.id])
               : Boolean(task.collapsed);
+            const rowCanReorder = canReorderTask(task);
+            const dropPosition =
+              activeDrag?.dropIndicator?.visualRowTaskId === task.id
+                ? activeDrag.dropIndicator.placement
+                : null;
 
             return (
               <TaskTreeRow
@@ -154,6 +192,9 @@ export const TaskTreePane = memo(
                 compact={isCompact}
                 showTaskDescriptions={showTaskDescriptions}
                 showProgressPercentages={showProgressPercentages}
+                canReorder={rowCanReorder}
+                isDraggingSource={isTaskDragged(task.id)}
+                dropPosition={dropPosition}
                 onSelect={onSelectTask}
                 onHoverRowIndex={onHoverRowIndex}
                 onToggleCollapse={onToggleCollapse}
@@ -161,10 +202,14 @@ export const TaskTreePane = memo(
                 onEdit={onEditTask}
                 onAddSubtask={onAddSubtask}
                 onDelete={onDeleteTask}
+                onStartReorderDrag={startRowDrag}
+                onKeyboardReorder={handleKeyboardReorder}
+                shouldSuppressClick={shouldSuppressClick}
               />
             );
           })}
         </div>
+        <TaskReorderGhost activeDrag={activeDrag} />
       </div>
     );
   }),

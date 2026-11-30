@@ -599,4 +599,124 @@ describe('GanttWorkspace unified split-pane alignment', () => {
     fireEvent.pointerEnter(ciBar, { pointerType: 'mouse' });
     expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
   });
+
+  it('supports desktop drag-to-reorder, mobile touch hold-to-drag, and keyboard arrow reordering in Task Hierarchy', () => {
+    vi.useFakeTimers();
+    try {
+      const reorderableTasks: Task[] = [
+        ...tasksFixture,
+        {
+          id: 4,
+          name: 'Phase 2: Beta',
+          start: '2026-01-21',
+          end: '2026-01-26',
+          progress: 0,
+          children: [],
+        },
+      ];
+      const onReorderTask = vi.fn();
+
+      const { container } = render(
+        <GanttWorkspace
+          tasks={reorderableTasks}
+          selectedTaskId={null}
+          onSelectTask={vi.fn()}
+          onTaskActivate={vi.fn()}
+          onReorderTask={onReorderTask}
+        />,
+      );
+
+      // Assign deterministic row bounds matching flattened tree order:
+      // [id 1: 0..50], [id 2: 50..100], [id 3: 100..150], [id 4: 150..200]
+      const orderedIds = [1, 2, 3, 4];
+      orderedIds.forEach((id, idx) => {
+        const el = container.querySelector<HTMLElement>(`[data-reorder-task-id="${id}"]`);
+        expect(el).not.toBeNull();
+        el!.getBoundingClientRect = () =>
+          ({
+            top: idx * 50,
+            bottom: (idx + 1) * 50,
+            left: 0,
+            right: 300,
+            width: 300,
+            height: 50,
+            x: 0,
+            y: idx * 50,
+            toJSON: () => ({}),
+          }) as DOMRect;
+      });
+
+      const phase2Row = container.querySelector<HTMLElement>('[data-reorder-task-id="4"]')!;
+      const setupRow = container.querySelector<HTMLElement>('[data-reorder-task-id="2"]')!;
+
+      // 1. Desktop mouse drag: drag Phase 2 (id: 4) above Phase 1 (id: 1)
+      fireEvent.pointerDown(phase2Row, {
+        clientX: 100,
+        clientY: 175,
+        button: 0,
+        pointerId: 1,
+        pointerType: 'mouse',
+      });
+      fireEvent.pointerMove(window, { clientX: 100, clientY: 10, pointerId: 1 });
+      expect(screen.getByTestId('reorder-drag-ghost')).toHaveTextContent('Phase 2: Beta');
+      expect(screen.getByTestId('drop-indicator-1-before')).toBeInTheDocument();
+      fireEvent.pointerUp(window, { clientX: 100, clientY: 10, pointerId: 1 });
+
+      expect(onReorderTask).toHaveBeenCalledWith(4, 1, 'before');
+      onReorderTask.mockClear();
+
+      // 2. Mobile touch swipe (> 8px before 260ms) yields to vertical scroll without reordering
+      fireEvent.pointerDown(setupRow, {
+        clientX: 80,
+        clientY: 75,
+        pointerId: 2,
+        pointerType: 'touch',
+        isPrimary: true,
+      });
+      fireEvent.pointerMove(window, {
+        clientX: 80,
+        clientY: 110,
+        pointerId: 2,
+        pointerType: 'touch',
+      });
+      fireEvent.pointerUp(window, { clientX: 80, clientY: 110, pointerId: 2, pointerType: 'touch' });
+      expect(onReorderTask).not.toHaveBeenCalled();
+
+      // 3. Mobile touch hold (>= 260ms) arms hold-to-drag and reorders Setup Repository (id: 2) after CI Pipeline (id: 3)
+      fireEvent.pointerDown(setupRow, {
+        clientX: 80,
+        clientY: 75,
+        pointerId: 3,
+        pointerType: 'touch',
+        isPrimary: true,
+      });
+      act(() => {
+        vi.advanceTimersByTime(280);
+      });
+      expect(screen.getByTestId('reorder-drag-ghost')).toHaveTextContent('Setup Repository');
+      fireEvent.pointerMove(window, {
+        clientX: 80,
+        clientY: 140,
+        pointerId: 3,
+        pointerType: 'touch',
+      });
+      expect(screen.getByTestId('drop-indicator-3-after')).toBeInTheDocument();
+      fireEvent.pointerUp(window, {
+        clientX: 80,
+        clientY: 140,
+        pointerId: 3,
+        pointerType: 'touch',
+      });
+
+      expect(onReorderTask).toHaveBeenCalledWith(2, 3, 'after');
+      onReorderTask.mockClear();
+
+      // 4. Accessible keyboard nudge on drag grip handle
+      const ciHandle = screen.getByRole('button', { name: /Reorder CI Pipeline/i });
+      fireEvent.keyDown(ciHandle, { key: 'ArrowUp' });
+      expect(onReorderTask).toHaveBeenCalledWith(3, 2, 'before');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

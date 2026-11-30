@@ -12,7 +12,12 @@ import {
   computeTaskBaselineSlipDays,
   computeTaskDateBoundsMap,
 } from '@/domain/scheduling';
-import { computeTaskStats, flattenTasks, isTaskCompleted } from '@/domain/taskTree';
+import {
+  computeTaskStats,
+  flattenTasks,
+  isTaskCompleted,
+  type ReorderPlacement,
+} from '@/domain/taskTree';
 import { getTaskDueUrgency } from '@/domain/taskViews';
 import {
   buildTimelineColumns,
@@ -79,6 +84,7 @@ export interface GanttWorkspaceProps {
     nextEnd: string,
     autoCascade: boolean,
   ) => void;
+  onReorderTask?: (sourceTaskId: number, targetTaskId: number, placement: ReorderPlacement) => void;
   baseline?: WorkspaceBaseline | null;
   onSaveBaseline?: () => void;
   onClearBaseline?: () => void;
@@ -115,6 +121,7 @@ export const GanttWorkspace = forwardRef<GanttWorkspaceHandle, GanttWorkspacePro
       onAddSubtask,
       onDeleteTask,
       onRescheduleTask,
+      onReorderTask,
       baseline = null,
       onSaveBaseline,
       onClearBaseline,
@@ -627,6 +634,7 @@ export const GanttWorkspace = forwardRef<GanttWorkspaceHandle, GanttWorkspacePro
               onEditTask={onTaskActivate}
               onAddSubtask={onAddSubtask}
               onDeleteTask={onDeleteTask}
+              onReorderTask={readOnly ? undefined : onReorderTask}
             />
           )}
 

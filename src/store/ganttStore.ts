@@ -12,11 +12,13 @@ import {
   getMaxTaskId,
   prepareImportedTasks,
   recalculateParentProgress,
+  reorderTaskInTree,
   sanitizeTaskTree,
   setAllCollapsedInTree,
   toggleSubtaskDoneInTree,
   toggleTaskCollapsedInTree,
   updateTaskInTree,
+  type ReorderPlacement,
 } from '@/domain/taskTree';
 import { setTaskStatusInTree } from '@/domain/taskViews';
 import {
@@ -82,6 +84,11 @@ interface GanttStoreState {
   toggleCollapse: (taskId: number) => void;
   setAllCollapsed: (collapsed: boolean) => void;
   deleteTask: (taskId: number) => void;
+  reorderTask: (
+    sourceTaskId: number,
+    targetTaskId: number,
+    placement: ReorderPlacement,
+  ) => { changed: boolean; movedTask: Task | null; previousTasks: Task[] };
   importTasksBatch: (inputs: readonly ImportTaskInput[]) => number;
   clearTasks: () => Promise<void>;
   getAllTasks: () => FlatTask[];
@@ -511,6 +518,22 @@ export const useGanttStore = create<GanttStoreState>()(
             nextId: current.nextId,
           }),
         });
+      },
+
+      reorderTask: (sourceTaskId, targetTaskId, placement) => {
+        const previousTasks = get().tasks;
+        const params = { sourceTaskId, targetTaskId, placement };
+        const result = reorderTaskInTree(previousTasks, params);
+        if (result.changed) {
+          set({ tasks: result.tasks });
+          schedulePersist({
+            collaborativeMutate: (current) => {
+              const next = reorderTaskInTree(current.tasks, params);
+              return next.changed ? { tasks: next.tasks, nextId: current.nextId } : null;
+            },
+          });
+        }
+        return { changed: result.changed, movedTask: result.movedTask, previousTasks };
       },
 
       importTasksBatch: (inputs) => {

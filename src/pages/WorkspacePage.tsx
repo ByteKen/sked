@@ -17,7 +17,7 @@ import { KanbanBoardView } from '@/components/views/KanbanBoardView';
 import { TaskListView } from '@/components/views/TaskListView';
 import { FloatingActionDock } from '@/components/workspace/FloatingActionDock';
 import { isCollaborativeWorkspace } from '@/domain/collaboration';
-import { filterTasks } from '@/domain/taskTree';
+import { filterTasks, type ReorderPlacement } from '@/domain/taskTree';
 import { TASK_STATUS_LABELS } from '@/domain/taskViews';
 import { useKeyboardShortcuts } from '@/hooks/useKeyboardShortcuts';
 import { exportGanttChart } from '@/services/export';
@@ -65,6 +65,7 @@ export function WorkspacePage() {
     setTaskStatus,
     restoreTasksSnapshot,
     deleteTask,
+    reorderTask,
     toggleSubtaskDone,
     toggleCollapse,
     setAllCollapsed,
@@ -243,6 +244,22 @@ export function WorkspacePage() {
       }
     },
     [rescheduleTask, restoreTasksSnapshot],
+  );
+
+  const handleReorderTask = useCallback(
+    (sourceTaskId: number, targetTaskId: number, placement: ReorderPlacement) => {
+      const result = reorderTask(sourceTaskId, targetTaskId, placement);
+      if (!result.changed || !result.movedTask) return;
+      const movedName = result.movedTask.name;
+      toast.info('Task order updated', movedName, 5000, {
+        label: 'Undo',
+        onClick: () => {
+          restoreTasksSnapshot(result.previousTasks);
+          toast.info('Order restored', movedName);
+        },
+      });
+    },
+    [reorderTask, restoreTasksSnapshot],
   );
 
   const handleStatusChange = useCallback(
@@ -462,6 +479,7 @@ export function WorkspacePage() {
                 onAddSubtask={handleAddSubtask}
                 onDeleteTask={handleRequestDeleteTask}
                 onRescheduleTask={handleRescheduleTask}
+                onReorderTask={handleReorderTask}
                 baseline={currentWorkspace.baseline}
                 onSaveBaseline={handleSaveBaseline}
                 onClearBaseline={handleClearBaseline}
@@ -492,6 +510,7 @@ export function WorkspacePage() {
                 onSetAllCollapsed={setAllCollapsed}
                 onAddSubtask={handleAddSubtask}
                 onDeleteTask={handleRequestDeleteTask}
+                onReorderTask={handleReorderTask}
                 baseline={currentWorkspace.baseline}
               />
             )}

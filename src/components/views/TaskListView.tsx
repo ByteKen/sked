@@ -1,4 +1,4 @@
-import { memo, useMemo, useState } from 'react';
+import { memo, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -8,6 +8,7 @@ import {
   CaretDown,
   CaretRight,
   Check,
+  DotsSixVertical,
   FolderSimple,
   LockSimple,
   Path,
@@ -18,8 +19,14 @@ import {
 } from '@phosphor-icons/react';
 import { motion } from 'framer-motion';
 import type { StatusFilter } from '@/components/gantt/GanttToolbar';
+import { TaskReorderGhost } from '@/components/workspace/TaskReorderGhost';
 import { clampDateISO, computeTaskDateBoundsMap } from '@/domain/scheduling';
-import { computeTaskStats, flattenTasks, isTaskCompleted } from '@/domain/taskTree';
+import {
+  computeTaskStats,
+  flattenTasks,
+  isTaskCompleted,
+  type ReorderPlacement,
+} from '@/domain/taskTree';
 import {
   BOARD_COLUMN_ORDER,
   enrichTaskTreeForViews,
@@ -32,6 +39,7 @@ import {
 } from '@/domain/taskViews';
 import { formatDateRange, formatISODate, getTodayLocal } from '@/domain/timeline';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
+import { useTaskReorderDrag } from '@/hooks/useTaskReorderDrag';
 import type { FlatTask, Task, TaskStatus, WorkspaceBaseline } from '@/types';
 import { cn } from '@/utils/cn';
 import { clampProgressPercent, PROGRESS_FILL_TRANSITION, STUDIO_EASE } from '@/utils/motion';
@@ -65,6 +73,7 @@ export interface TaskListViewProps {
   onSetAllCollapsed?: (collapsed: boolean) => void;
   onAddSubtask?: (parentId: number) => void;
   onDeleteTask?: (taskId: number) => void;
+  onReorderTask?: (sourceTaskId: number, targetTaskId: number, placement: ReorderPlacement) => void;
   baseline?: WorkspaceBaseline | null;
   readOnly?: boolean;
 }
@@ -81,6 +90,7 @@ export const TaskListView = memo(function TaskListView({
   onSetAllCollapsed,
   onAddSubtask,
   onDeleteTask,
+  onReorderTask,
   baseline = null,
   readOnly = false,
 }: TaskListViewProps) {
@@ -150,6 +160,26 @@ export const TaskListView = memo(function TaskListView({
     () => sortTaskItemsForList(filteredItems, sortBy, sortDir),
     [filteredItems, sortBy, sortDir],
   );
+
+  const listContainerRef = useRef<HTMLDivElement | null>(null);
+  const reorderTasks = useMemo(
+    () => (isTreeOrder ? displayItems.map((i) => i.task) : []),
+    [isTreeOrder, displayItems],
+  );
+  const canDragReorder = !readOnly && isTreeOrder && Boolean(onReorderTask);
+  const {
+    activeDrag,
+    startRowDrag,
+    shouldSuppressClick,
+    canReorderTask,
+    isTaskDragged,
+    handleKeyboardReorder,
+  } = useTaskReorderDrag({
+    enabled: canDragReorder,
+    visibleTasks: reorderTasks,
+    containerRef: listContainerRef,
+    onReorderTask,
+  });
 
   const overdueCount = useMemo(
     () => enrichedItems.filter((i) => i.dueUrgency === 'overdue').length,
@@ -506,33 +536,83 @@ export const TaskListView = memo(function TaskListView({
           </div>
         </div>
       ) : isMobile ? (
-        /* Mobile Responsive Card List (< 768px) — zero horizontal scroll */
-        <div className="flex-1 min-h-0 overflow-y-auto p-3 pb-24 space-y-2.5">
+        /* Mobile Responsive Card List (< 768px) — zero horizontal scroll, hold-to-drag in hierarchy order */
+        <div ref={listContainerRef} className="flex-1 min-h-0 overflow-y-auto p-3 pb-24 space-y-2.5">
           {displayItems.map((item) => {
             const { task, status, parentName, durationDays, isCritical } = item;
             const isCompleted = status === 'completed';
             const collapsed = isRowCollapsed(task);
+            const rowCanReorder = canReorderTask(task);
+            const isDragged = isTaskDragged(task.id);
+            const dropPosition =
+              activeDrag?.dropIndicator?.visualRowTaskId === task.id
+                ? activeDrag.dropIndicator.placement
+                : null;
 
             return (
               <div
                 key={task.id}
                 data-testid={`list-row-${task.id}`}
+                data-reorder-task-id={task.id}
+                onPointerDown={rowCanReorder ? (e) => startRowDrag(e, task) : undefined}
                 onClick={() => {
+                  if (shouldSuppressClick(task.id)) return;
                   onSelectTask(task.id);
                   onTaskActivate(task);
                 }}
+                onKeyDown={(e) => {
+                  if (rowCanReorder && e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+                    e.preventDefault();
+                    handleKeyboardReorder(task.id, e.key === 'ArrowUp' ? 'up' : 'down');
+                  }
+                }}
                 style={{
                   marginLeft: isTreeOrder && task.level > 0 ? `${Math.min(task.level, 3) * 14}px` : undefined,
+                  touchAction: isDragged ? 'none' : undefined,
                 }}
                 className={cn(
-                  'rounded-xl border p-3.5 bg-white dark:bg-surface-elevated transition-colors cursor-pointer',
+                  'relative rounded-xl border p-3.5 bg-white dark:bg-surface-elevated transition-[colors,opacity] select-none [-webkit-touch-callout:none] cursor-pointer',
                   isTreeOrder && task.level > 0 && 'border-l-2 border-l-brand-400/60',
+                  isDragged && 'opacity-45 ring-1 ring-brand-400/50',
                   selectedTaskId === task.id
                     ? 'border-brand-400 dark:border-brand-400/60'
                     : 'border-slate-200/90 dark:border-white/[0.08] shadow-surface-sm',
                 )}
               >
+                {dropPosition && (
+                  <div
+                    aria-hidden="true"
+                    data-testid={`drop-indicator-${task.id}-${dropPosition}`}
+                    className={cn(
+                      'pointer-events-none absolute left-1 right-1 z-30 h-[2px] rounded-full bg-brand-600 dark:bg-brand-400 shadow-[0_0_8px_rgba(59,107,255,0.45)]',
+                      dropPosition === 'before' ? '-top-[6px]' : '-bottom-[6px]',
+                    )}
+                  >
+                    <span className="absolute -left-1 -top-[3px] w-2 h-2 rounded-full bg-brand-600 dark:bg-brand-400 ring-2 ring-white dark:ring-surface-dark" />
+                  </div>
+                )}
+
                 <div className="flex items-start gap-2.5">
+                  {rowCanReorder && (
+                    <button
+                      type="button"
+                      data-reorder-handle="true"
+                      onClick={(e) => e.stopPropagation()}
+                      onKeyDown={(e) => {
+                        if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          handleKeyboardReorder(task.id, e.key === 'ArrowUp' ? 'up' : 'down');
+                        }
+                      }}
+                      aria-label={`Hold to drag and reorder ${task.name}`}
+                      title="Hold and drag to reorder"
+                      className="mt-0.5 -ml-1 p-0.5 rounded text-slate-400 hover:text-brand-600 dark:text-slate-500 dark:hover:text-brand-400 cursor-grab active:cursor-grabbing shrink-0"
+                    >
+                      <DotsSixVertical weight="bold" className="w-4 h-4" />
+                    </button>
+                  )}
+
                   {isTreeOrder && task.hasChildren && (
                     <button
                       type="button"
@@ -695,7 +775,7 @@ export const TaskListView = memo(function TaskListView({
         </div>
       ) : (
         /* Desktop & Tablet Sticky-Header Studio Table */
-        <div className="flex-1 min-h-0 overflow-auto pb-24">
+        <div ref={listContainerRef} className="flex-1 min-h-0 overflow-auto pb-24">
           <table className="w-full border-collapse text-left min-w-[740px]">
             <thead className="sticky top-0 z-20 bg-[#FAFBFD]/95 dark:bg-surface-dark/95 backdrop-blur-sm border-b border-slate-200/90 dark:border-white/[0.08]">
               <tr className="font-mono text-[10px] font-bold uppercase tracking-[0.12em] text-slate-500 dark:text-slate-400">
@@ -753,20 +833,40 @@ export const TaskListView = memo(function TaskListView({
                 const isCompleted = status === 'completed';
                 const collapsed = isRowCollapsed(task);
                 const isSelected = selectedTaskId === task.id;
+                const rowCanReorder = canReorderTask(task);
+                const isDragged = isTaskDragged(task.id);
+                const dropPosition =
+                  activeDrag?.dropIndicator?.visualRowTaskId === task.id
+                    ? activeDrag.dropIndicator.placement
+                    : null;
 
                 return (
                   <tr
                     key={task.id}
                     data-testid={`list-row-${task.id}`}
+                    data-reorder-task-id={task.id}
+                    onPointerDown={rowCanReorder ? (e) => startRowDrag(e, task) : undefined}
                     onClick={() => {
+                      if (shouldSuppressClick(task.id)) return;
                       onSelectTask(task.id);
                       onTaskActivate(task);
                     }}
+                    onKeyDown={(e) => {
+                      if (rowCanReorder && e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+                        e.preventDefault();
+                        handleKeyboardReorder(task.id, e.key === 'ArrowUp' ? 'up' : 'down');
+                      }
+                    }}
                     className={cn(
-                      'group transition-colors cursor-pointer',
-                      isSelected
-                        ? 'bg-brand-50/70 dark:bg-brand-500/10'
-                        : 'hover:bg-slate-50/90 dark:hover:bg-white/[0.03]',
+                      'group transition-[colors,opacity] select-none [-webkit-touch-callout:none]',
+                      rowCanReorder ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer',
+                      isDragged && 'opacity-40 bg-brand-50/35 dark:bg-brand-500/10',
+                      dropPosition === 'before' && '[&>td]:shadow-[inset_0_2px_0_0_rgb(59,107,255)]',
+                      dropPosition === 'after' && '[&>td]:shadow-[inset_0_-2px_0_0_rgb(59,107,255)]',
+                      !isDragged &&
+                        (isSelected
+                          ? 'bg-brand-50/70 dark:bg-brand-500/10'
+                          : 'hover:bg-slate-50/90 dark:hover:bg-white/[0.03]'),
                     )}
                   >
                     {/* Task Column */}
@@ -777,6 +877,25 @@ export const TaskListView = memo(function TaskListView({
                           paddingLeft: isTreeOrder ? `${Math.min(task.level, 4) * 20}px` : undefined,
                         }}
                       >
+                        {rowCanReorder && (
+                          <button
+                            type="button"
+                            data-reorder-handle="true"
+                            onClick={(e) => e.stopPropagation()}
+                            onKeyDown={(e) => {
+                              if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                handleKeyboardReorder(task.id, e.key === 'ArrowUp' ? 'up' : 'down');
+                              }
+                            }}
+                            aria-label={`Reorder ${task.name}. Drag or press up and down arrows`}
+                            title="Drag or hold to reorder (Alt+Up/Down)"
+                            className="p-0.5 rounded text-slate-400 hover:text-brand-600 dark:text-slate-500 dark:hover:text-brand-400 opacity-35 group-hover:opacity-100 focus-visible:opacity-100 cursor-grab active:cursor-grabbing shrink-0 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
+                          >
+                            <DotsSixVertical weight="bold" className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         {isTreeOrder && task.hasChildren ? (
                           <button
                             type="button"
@@ -981,6 +1100,7 @@ export const TaskListView = memo(function TaskListView({
           </table>
         </div>
       )}
+      <TaskReorderGhost activeDrag={activeDrag} />
     </div>
   );
 });

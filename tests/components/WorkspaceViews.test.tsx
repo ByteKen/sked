@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { KanbanBoardView } from '@/components/views/KanbanBoardView';
 import { TaskListView } from '@/components/views/TaskListView';
@@ -227,6 +227,89 @@ describe('Phase 2 Multi-View components (KanbanBoardView & TaskListView)', () =>
       expect(screen.getByTestId('list-row-1')).toBeInTheDocument();
       expect(screen.getByTestId('list-row-3')).toBeInTheDocument();
     } finally {
+      restore();
+    }
+  });
+
+  it('supports touch hold-to-drag reordering on mobile cards and hides reorder handles when non-tree sorted', async () => {
+    const restore = mockMobileMatchMedia(true);
+    vi.useFakeTimers();
+    try {
+      const onReorderTask = vi.fn();
+      const { unmount } = render(
+        <TaskListView
+          tasks={tasksFixture}
+          selectedTaskId={null}
+          onSelectTask={vi.fn()}
+          onTaskActivate={vi.fn()}
+          onReorderTask={onReorderTask}
+        />,
+      );
+
+      // Assign deterministic card bounds for ids [1, 2, 3, 4]
+      [1, 2, 3, 4].forEach((id, idx) => {
+        const card = screen.getByTestId(`list-row-${id}`);
+        card.getBoundingClientRect = () =>
+          ({
+            top: idx * 80,
+            bottom: (idx + 1) * 80 - 10,
+            left: 0,
+            right: 340,
+            width: 340,
+            height: 70,
+            x: 0,
+            y: idx * 80,
+            toJSON: () => ({}),
+          }) as DOMRect;
+      });
+
+      const phase1Card = screen.getByTestId('list-row-1');
+      // Touch hold 280ms on mobile card arms drag and moves Phase 1 after Launch Docs (id: 4)
+      fireEvent.pointerDown(phase1Card, {
+        clientX: 120,
+        clientY: 30,
+        pointerId: 10,
+        pointerType: 'touch',
+        isPrimary: true,
+      });
+      act(() => {
+        vi.advanceTimersByTime(280);
+      });
+      fireEvent.pointerMove(window, {
+        clientX: 120,
+        clientY: 295,
+        pointerId: 10,
+        pointerType: 'touch',
+      });
+      expect(screen.getByTestId('drop-indicator-4-after')).toBeInTheDocument();
+      fireEvent.pointerUp(window, {
+        clientX: 120,
+        clientY: 295,
+        pointerId: 10,
+        pointerType: 'touch',
+      });
+
+      expect(onReorderTask).toHaveBeenCalledWith(1, 4, 'after');
+
+      // Switch to desktop table view and verify reorder handles hide when sorted by Due Date
+      unmount();
+      restore();
+      vi.useRealTimers();
+      render(
+        <TaskListView
+          tasks={tasksFixture}
+          selectedTaskId={null}
+          onSelectTask={vi.fn()}
+          onTaskActivate={vi.fn()}
+          onReorderTask={onReorderTask}
+        />,
+      );
+      expect(screen.getAllByRole('button', { name: /Reorder /i }).length).toBeGreaterThan(0);
+
+      fireEvent.change(screen.getByLabelText(/sort tasks by/i), { target: { value: 'end' } });
+      expect(screen.queryByRole('button', { name: /Reorder /i })).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
       restore();
     }
   });

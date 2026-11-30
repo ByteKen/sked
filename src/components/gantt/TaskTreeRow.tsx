@@ -1,13 +1,15 @@
-import { memo } from 'react';
+import { memo, type PointerEvent as ReactPointerEvent } from 'react';
 import {
   CaretDown,
   CheckCircle,
   Circle,
+  DotsSixVertical,
   NoteBlank,
   PencilSimple,
   Plus,
   Trash,
 } from '@phosphor-icons/react';
+import type { ReorderPlacement } from '@/domain/taskTree';
 import { getTaskStatus, isTaskCompleted } from '@/domain/taskTree';
 import { formatDateRange } from '@/domain/timeline';
 import type { FlatTask } from '@/types';
@@ -24,6 +26,9 @@ export interface TaskTreeRowProps {
   compact: boolean;
   showTaskDescriptions: boolean;
   showProgressPercentages?: boolean;
+  canReorder?: boolean;
+  isDraggingSource?: boolean;
+  dropPosition?: ReorderPlacement | null;
   onSelect: (taskId: number) => void;
   onHoverRowIndex: (rowIndex: number | null) => void;
   onToggleCollapse: (taskId: number) => void;
@@ -31,6 +36,9 @@ export interface TaskTreeRowProps {
   onEdit?: (task: FlatTask) => void;
   onAddSubtask?: (parentId: number) => void;
   onDelete?: (taskId: number) => void;
+  onStartReorderDrag?: (e: ReactPointerEvent, task: FlatTask) => void;
+  onKeyboardReorder?: (taskId: number, direction: 'up' | 'down') => void;
+  shouldSuppressClick?: (taskId: number) => boolean;
 }
 
 export const TaskTreeRow = memo(function TaskTreeRow({
@@ -43,6 +51,9 @@ export const TaskTreeRow = memo(function TaskTreeRow({
   compact,
   showTaskDescriptions,
   showProgressPercentages = true,
+  canReorder = false,
+  isDraggingSource = false,
+  dropPosition = null,
   onSelect,
   onHoverRowIndex,
   onToggleCollapse,
@@ -50,6 +61,9 @@ export const TaskTreeRow = memo(function TaskTreeRow({
   onEdit,
   onAddSubtask,
   onDelete,
+  onStartReorderDrag,
+  onKeyboardReorder,
+  shouldSuppressClick,
 }: TaskTreeRowProps) {
   const completed = isTaskCompleted(task);
   const status = getTaskStatus(task);
@@ -59,23 +73,58 @@ export const TaskTreeRow = memo(function TaskTreeRow({
   return (
     <div
       data-tree-row={rowIndex}
-      style={{ height: rowHeight, paddingLeft: `${indentPx}px` }}
+      data-reorder-task-id={task.id}
+      style={{
+        height: rowHeight,
+        paddingLeft: `${indentPx}px`,
+        touchAction: isDraggingSource ? 'none' : undefined,
+      }}
+      onPointerDown={
+        canReorder && onStartReorderDrag ? (e) => onStartReorderDrag(e, task) : undefined
+      }
       onMouseEnter={() => onHoverRowIndex(rowIndex)}
       onMouseLeave={() => onHoverRowIndex(null)}
-      onClick={() => onSelect(task.id)}
+      onClick={() => {
+        if (shouldSuppressClick?.(task.id)) return;
+        onSelect(task.id);
+      }}
       onDoubleClick={() => {
         if (!readOnly) onEdit?.(task);
       }}
+      onKeyDown={(e) => {
+        if (canReorder && onKeyboardReorder && e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+          e.preventDefault();
+          onKeyboardReorder(task.id, e.key === 'ArrowUp' ? 'up' : 'down');
+        }
+      }}
       className={cn(
-        'group relative flex items-center gap-1.5 pr-2 border-b cursor-pointer select-none',
+        'group relative flex items-center gap-1.5 pr-2 border-b select-none [-webkit-touch-callout:none] transition-opacity duration-100',
+        canReorder ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer',
         'border-slate-200/75 dark:border-white/[0.055]',
-        isSelected
-          ? 'bg-brand-50/90 dark:bg-brand-500/15'
-          : task.hasChildren
-            ? 'bg-slate-50/85 dark:bg-white/[0.02] hover:bg-brand-50/50 dark:hover:bg-brand-500/10'
-            : 'bg-transparent hover:bg-brand-50/40 dark:hover:bg-white/[0.035]',
+        isDraggingSource && 'opacity-40 bg-brand-50/40 dark:bg-brand-500/10',
+        !isDraggingSource &&
+          (isSelected
+            ? 'bg-brand-50/90 dark:bg-brand-500/15'
+            : task.hasChildren
+              ? 'bg-slate-50/85 dark:bg-white/[0.02] hover:bg-brand-50/50 dark:hover:bg-brand-500/10'
+              : 'bg-transparent hover:bg-brand-50/40 dark:hover:bg-white/[0.035]'),
       )}
     >
+      {/* Crisp sibling insertion line during reorder drag */}
+      {dropPosition && (
+        <div
+          aria-hidden="true"
+          data-testid={`drop-indicator-${task.id}-${dropPosition}`}
+          style={{ left: `${Math.max(8, indentPx - 4)}px` }}
+          className={cn(
+            'pointer-events-none absolute right-2 z-30 h-[2px] rounded-full bg-brand-600 dark:bg-brand-400 shadow-[0_0_8px_rgba(59,107,255,0.45)]',
+            dropPosition === 'before' ? '-top-[1px]' : '-bottom-[1px]',
+          )}
+        >
+          <span className="absolute -left-1 -top-[3px] w-2 h-2 rounded-full bg-brand-600 dark:bg-brand-400 ring-2 ring-white dark:ring-surface-dark" />
+        </div>
+      )}
+
       {/* Left accent strip for phase headers or selected row */}
       {(isSelected || task.hasChildren) && (
         <span
@@ -91,6 +140,33 @@ export const TaskTreeRow = memo(function TaskTreeRow({
                   : 'bg-brand-500/45 dark:bg-brand-400/50',
           )}
         />
+      )}
+
+      {/* Reorder drag grip (desktop drag or touch hold-to-drag, plus Arrow key nudge when focused) */}
+      {canReorder && (
+        <button
+          type="button"
+          data-reorder-handle="true"
+          aria-label={`Reorder ${task.name}. Drag or press up and down arrows`}
+          title="Drag or hold to reorder (Alt+Up/Down)"
+          onClick={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => {
+            if (onKeyboardReorder && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+              e.preventDefault();
+              e.stopPropagation();
+              onKeyboardReorder(task.id, e.key === 'ArrowUp' ? 'up' : 'down');
+            }
+          }}
+          className={cn(
+            '-ml-1 p-0.5 rounded text-slate-400 hover:text-brand-600 dark:text-slate-500 dark:hover:text-brand-400 cursor-grab active:cursor-grabbing shrink-0 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500',
+            isSelected || isDraggingSource
+              ? 'opacity-90'
+              : 'opacity-40 sm:opacity-30 group-hover:opacity-100 focus-visible:opacity-100',
+          )}
+        >
+          <DotsSixVertical weight="bold" className="w-3.5 h-3.5" />
+        </button>
       )}
 
       {/* Expand/Collapse chevron OR subtask completion check */}

@@ -321,6 +321,113 @@ export function deleteTaskFromTree(tasks: readonly Task[], taskId: number): Task
   return recalculateParentProgress(removeRecursive(tasks));
 }
 
+export type ReorderPlacement = 'before' | 'after';
+
+export interface ReorderTaskParams {
+  sourceTaskId: number;
+  targetTaskId: number;
+  placement: ReorderPlacement;
+}
+
+export interface ReorderTaskResult {
+  tasks: Task[];
+  movedTask: Task | null;
+  changed: boolean;
+}
+
+/**
+ * Pure sibling reorder within the task hierarchy:
+ * - Root tasks reorder among root tasks (carrying their nested subtasks intact).
+ * - Subtasks reorder strictly among siblings under the same parent so parent date bounds
+ *   and progress rollups remain invariant.
+ */
+export function reorderTaskInTree(
+  tasks: readonly Task[],
+  params: ReorderTaskParams,
+): ReorderTaskResult {
+  const { sourceTaskId, targetTaskId, placement } = params;
+  if (sourceTaskId === targetTaskId) {
+    return { tasks: [...tasks], movedTask: null, changed: false };
+  }
+
+  let movedTask: Task | null = null;
+  let changed = false;
+
+  const reorderList = (list: readonly Task[]): Task[] => {
+    const sourceIdx = list.findIndex((t) => t.id === sourceTaskId);
+    if (sourceIdx !== -1) {
+      const targetIdx = list.findIndex((t) => t.id === targetTaskId);
+      if (targetIdx === -1) {
+        // Cross-parent reorder is intentionally disallowed to protect parent date/progress invariants
+        return [...list];
+      }
+
+      const next = [...list];
+      const [extracted] = next.splice(sourceIdx, 1);
+      if (!extracted) return [...list];
+
+      const adjustedTargetIdx = next.findIndex((t) => t.id === targetTaskId);
+      if (adjustedTargetIdx === -1) return [...list];
+
+      const insertIdx = placement === 'before' ? adjustedTargetIdx : adjustedTargetIdx + 1;
+      if (insertIdx === sourceIdx) {
+        return [...list];
+      }
+
+      next.splice(insertIdx, 0, extracted);
+      movedTask = extracted;
+      changed = true;
+      return next;
+    }
+
+    let childChanged = false;
+    const mapped = list.map((task) => {
+      if (!task.children || task.children.length === 0) {
+        return task;
+      }
+      const nextChildren = reorderList(task.children);
+      if (nextChildren !== task.children) {
+        childChanged = true;
+        return { ...task, children: nextChildren };
+      }
+      return task;
+    });
+
+    return childChanged ? mapped : (list as Task[]);
+  };
+
+  const reordered = reorderList(tasks);
+  return {
+    tasks: changed ? reordered : [...tasks],
+    movedTask,
+    changed,
+  };
+}
+
+/**
+ * Computes the adjacent sibling target when nudging a task up or down by one slot (keyboard/a11y).
+ */
+export function findAdjacentSiblingTarget(
+  visibleTasks: readonly FlatTask[],
+  taskId: number,
+  direction: 'up' | 'down',
+): { targetTaskId: number; placement: ReorderPlacement } | null {
+  const current = visibleTasks.find((t) => t.id === taskId);
+  if (!current) return null;
+  const parentKey = current.parentId ?? null;
+  const siblings = visibleTasks.filter((t) => (t.parentId ?? null) === parentKey);
+  const idx = siblings.findIndex((t) => t.id === taskId);
+  if (idx === -1) return null;
+
+  if (direction === 'up' && idx > 0) {
+    return { targetTaskId: siblings[idx - 1]!.id, placement: 'before' };
+  }
+  if (direction === 'down' && idx < siblings.length - 1) {
+    return { targetTaskId: siblings[idx + 1]!.id, placement: 'after' };
+  }
+  return null;
+}
+
 /**
  * Pure atomic batch importer: allocates fresh sequential IDs and remaps dependencies
  * in memory with zero mutation and zero internal-field leaks.

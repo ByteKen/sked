@@ -42,9 +42,11 @@ import {
   filterTasks,
   findTaskById,
   prepareImportedTasks,
+  reorderTaskInTree,
   sanitizeTaskTree,
   toggleSubtaskDoneInTree,
   updateTaskInTree,
+  type ReorderPlacement,
 } from '@/domain/taskTree';
 import { setTaskStatusInTree, TASK_STATUS_LABELS } from '@/domain/taskViews';
 import { useKeyboardShortcuts } from '@/hooks/useKeyboardShortcuts';
@@ -397,6 +399,32 @@ export function SharedChartPage() {
         } else {
           toast.info('Schedule updated', movedName, 5000, undoAction);
         }
+      });
+    },
+    [chart, commitCollabMutation, handleRestoreSnapshot],
+  );
+
+  const handleReorderTask = useCallback(
+    (sourceTaskId: number, targetTaskId: number, placement: ReorderPlacement) => {
+      if (!chart) return;
+      const previousTasks = chart.tasks;
+      const params = { sourceTaskId, targetTaskId, placement };
+      const preview = reorderTaskInTree(previousTasks, params);
+      if (!preview.changed || !preview.movedTask) return;
+      const movedName = preview.movedTask.name;
+
+      void commitCollabMutation(
+        (curr) => {
+          const next = reorderTaskInTree(curr.tasks, params);
+          return next.changed ? { tasks: next.tasks, nextId: curr.nextId } : null;
+        },
+        (prev) => ({ ...prev, tasks: preview.tasks }),
+      ).then((ok) => {
+        if (!ok) return;
+        toast.info('Task order updated', movedName, 5000, {
+          label: 'Undo',
+          onClick: () => handleRestoreSnapshot(previousTasks, movedName),
+        });
       });
     },
     [chart, commitCollabMutation, handleRestoreSnapshot],
@@ -836,6 +864,7 @@ export function SharedChartPage() {
                 onAddSubtask={canEdit ? handleAddSubtask : undefined}
                 onDeleteTask={canEdit ? handleRequestDeleteTask : undefined}
                 onRescheduleTask={canEdit ? handleRescheduleTask : undefined}
+                onReorderTask={canEdit ? handleReorderTask : undefined}
                 baseline={chart.baseline}
                 onSaveBaseline={canEdit ? handleSaveBaseline : undefined}
                 onClearBaseline={canEdit ? handleClearBaseline : undefined}
@@ -867,6 +896,7 @@ export function SharedChartPage() {
                 onRescheduleTask={canEdit ? handleRescheduleTask : undefined}
                 onAddSubtask={canEdit ? handleAddSubtask : undefined}
                 onDeleteTask={canEdit ? handleRequestDeleteTask : undefined}
+                onReorderTask={canEdit ? handleReorderTask : undefined}
                 baseline={chart.baseline}
                 readOnly={!canEdit}
               />
